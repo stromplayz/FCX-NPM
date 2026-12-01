@@ -14,7 +14,7 @@ Requires Node 18 or newer.
 
 Primary path (the registry installer):
 
-    curl -fsSL https://stromplayz.github.io/FocusCaseX/install.sh | bash
+    curl -fsSL https://stromplayz.github.io/FocusCaseX-Main-Web/install.sh | bash
 
 Installs the single-file bundle to `~/.focuscasex/bin/fcx` and wires the PATH. Rerun the same line to update; `--uninstall` removes it.
 
@@ -109,7 +109,7 @@ The server prints its local and LAN URLs. Ctrl+C stops it. It reads the synced c
 - `~/.focuscasex/alive.pid`, `alive.log` — keepalive daemon state
 - `~/.focuscasex/cache/catalog.json` — synced catalog
 - `~/.focuscasex/workspace/` — installed workbench and item mirrors
-- `FCX_MARKET_URL` — override the marketplace base URL (default https://stromplayz.github.io/FocusCaseX)
+- `FCX_MARKET_URL` — override the marketplace base URL (default https://stromplayz.github.io/FocusCaseX-Main-Web)
 - `FCX_ORIGIN` — override the activation registry origin (default https://focuscasex.vercel.app)
 - `FCX_HOME` — override the workspace root
 - `FCX_NON_INTERACTIVE` — force plain, script-safe output
@@ -119,7 +119,7 @@ Network fetches fail soft: when the marketplace is unreachable the CLI says so a
 
 ## How this repo stays updated
 
-The CLI source lives in the private app repo (stromplayz/FocusCaseX-App, `cli/`) and is never published in readable form. The `sync-from-source` workflow checks it out with the `ACTIONS_PAT` secret, rebuilds `dist/fcx.mjs` with esbuild, sets the package version from `cli/package.json`, commits and tags `v<version>`. It runs on manual dispatch, on a `cli-release` repository dispatch (sent by the app repo's `scripts/release-cli.mjs`) and on a weekly schedule.
+The CLI source lives in the private app repo (stromplayz/FocusCaseX-Android-Demo, `cli/`) and is never published in readable form. The `sync-from-source` workflow checks it out with the `ACTIONS_PAT` secret, rebuilds `dist/fcx.mjs` with esbuild, sets the package version from `cli/package.json`, commits and tags `v<version>`. It runs on manual dispatch, on a `cli-release` repository dispatch (sent by the app repo's `scripts/release-cli.mjs`) and on a weekly schedule.
 
 Each `v*` tag packs the tarball and attaches it to the GitHub Release, and the installer line above keeps working between syncs.
 

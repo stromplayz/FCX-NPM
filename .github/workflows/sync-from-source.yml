@@ -1,7 +1,7 @@
 name: Sync from source
 
 # Rebuilds dist/fcx.mjs from the private CLI source (cli/ in
-# stromplayz/FocusCaseX-App) and publishes it to this repo.
+# stromplayz/FocusCaseX-Android-Demo) and publishes it to this repo.
 #
 # Triggers:
 #   - workflow_dispatch     (manual / API)
@@ -10,7 +10,7 @@ name: Sync from source
 #   - schedule              (weekly safety net)
 #
 # Requires the ACTIONS_PAT repo secret: a PAT with read access to
-# stromplayz/FocusCaseX-App. After committing dist, the workflow tags
+# stromplayz/FocusCaseX-Android-Demo. After committing dist, the workflow tags
 # v<version> and pushes; publish.yml takes it from there.
 
 on:
@@ -34,10 +34,10 @@ jobs:
       - name: Check out FCX-NPM
         uses: actions/checkout@v4
 
-      - name: Check out private source (stromplayz/FocusCaseX-App)
+      - name: Check out private source (stromplayz/FocusCaseX-Android-Demo)
         uses: actions/checkout@v4
         with:
-          repository: stromplayz/FocusCaseX-App
+          repository: stromplayz/FocusCaseX-Android-Demo
           ref: main
           token: ${{ secrets.ACTIONS_PAT }}
           path: source
@@ -50,10 +50,10 @@ jobs:
         run: |
           if [ -f source/cli/src/index.mjs ] && [ -f source/fcx.config.json ]; then
             echo "present=true" >> "$GITHUB_OUTPUT"
-            echo "CLI source found on FocusCaseX-App@main."
+            echo "CLI source found on FocusCaseX-Android-Demo@main."
           else
             echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::cli/ source not found on stromplayz/FocusCaseX-App@main — commit the CLI source there to enable the dist build."
+            echo "::notice::cli/ source not found on stromplayz/FocusCaseX-Android-Demo@main — commit the CLI source there to enable the dist build."
           fi
 
       - name: Read app version from fcx.config.json
@@ -129,7 +129,7 @@ jobs:
             echo "dist already matches the source build — nothing to commit."
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
-            git commit -m "sync: dist from FocusCaseX-App cli@${{ steps.ver.outputs.version }} (fcx-sync-bot)"
+            git commit -m "sync: dist from FocusCaseX-Android-Demo cli@${{ steps.ver.outputs.version }} (fcx-sync-bot)"
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 
@@ -148,5 +148,5 @@ jobs:
       - name: Skip notice (no CLI source yet)
         if: steps.src.outputs.present == 'false'
         run: |
-          echo "No changes made: the CLI source (cli/) is not committed on FocusCaseX-App@main yet."
+          echo "No changes made: the CLI source (cli/) is not committed on FocusCaseX-Android-Demo@main yet."
           echo "Once it is committed, this workflow builds dist, bumps the package version from fcx.config.json and tags v<version>."

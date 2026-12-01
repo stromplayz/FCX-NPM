@@ -1,6 +1,6 @@
 {
   "name": "focuscasex",
-  "version": "3.3.0",
+  "version": "3.3.1",
   "description": "The FocusCaseX Console — clinic workspace, Extensions marketplace and licence client for the terminal.",
   "type": "module",
   "bin": {
@@ -25,7 +25,7 @@
     "mcp"
   ],
   "author": "FocusCaseX / stromplayz",
-  "homepage": "https://stromplayz.github.io/FocusCaseX",
+  "homepage": "https://stromplayz.github.io/FocusCaseX-Main-Web",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/stromplayz/FCX-NPM.git"
