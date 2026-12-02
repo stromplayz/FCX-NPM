@@ -1,0 +1,63 @@
+# 2h fix log
+
+Partition: registry client (registry.mjs), paths (paths.mjs), core config (core/config.mjs) + barrels (core/index.mjs, ui/index.mjs). All verification used throwaway homes under /tmp only (`/tmp/fcx-fix-2h*`, `/tmp/fcx-fix-2h-unit`) and a stub registry on 127.0.0.1:8765 driven by a MODE env (`/home/z/fcx-2h/server.mjs`, harness `/home/z/fcx-2h/harness.mjs`, suite `/home/z/fcx-2h/verify.sh`, unit checks `/home/z/fcx-2h/unit.mjs`). Scratch dirs can be deleted.
+
+## Bugs
+
+### 1h-B1: FIXED — malformed/non-conforming grants now yield "invalid", never "revoked"
+- registry.mjs: fetchGrant validates the parsed 200 body: a non-object or a missing/non-string `status` throws an FcxError marked `err.invalidRecord = true` with message "invalid registry record — …" and `httpStatus` attached (fetchGrant, ~:217-230). verifyDevice normalizes the status case-insensitively: "active" -> ok; "revoked"/"suspended" -> revoked; ANY other value (missing, "", "trialing", typo) -> `verdict: "invalid"` with a human-readable `cause` (verifyDevice, ~:250-295).
+- Verified (harness matrix + CLI `fcx status` against stub): `{}` / `[]` / `"just a string"` / `{"status":"trialing"}` -> verdict "invalid", status prints "The registry's licence record for this device is invalid — the stored licence stands." with the cause line; `{"status":"ACTIVE","plan":"practice"}` -> verdict "ok" (case drift forgiven, was "revoked" before); `{"status":"revoked"}`/`"Suspended"` -> "revoked"; control `{"status":"active"}` -> "ok".
+- Export shape (consumed by 2-c already): `verifyDevice(rec, opts?) -> { verdict: "ok"|"revoked"|"unknown"|"invalid"|"unreachable", grant?, cause?, httpStatus?, err? }`. 2-c's current status.mjs maps "invalid" to exit 1 (grouped with revoked/unknown); see Coordinator notes if exit 0 is wanted for invalid.
+
+### 1h-B2: FIXED — real failure cause propagates as structured fields
+- registry.mjs: fetchGrant attaches `httpStatus` to every registry FcxError (HTTP 500, unreadable body) and verifyDevice's catch returns `{ verdict: "unreachable", err, httpStatus, cause }` instead of a bare verdict; the FCX_ORIGIN POST branch also captures its failure (`cause` strings "the activation API answered …" / "… could not be reached — …") (verifyDevice ~:250-295). fetchSnapshot throws invalidRecord-marked FcxError for malformed 200 bodies.
+- Verified: stub 500 -> `{verdict:"unreachable", httpStatus:500, cause:"registry pages answered HTTP 500"}`; HTML-200 mirror -> httpStatus 200, cause "registry pages answered with something unreadable"; `fcx status` (2-c's updated checkRegistry/unreachableReport) prints "The registry answered with an error — status not checked. (registry pages answered HTTP 500)" instead of "network error", exit 0. fetchGrant/fetchSnapshot/verifyDevice signatures unchanged (opts params are additive).
+
+### 1h-B3: FIXED — config.json and pending-request.json are written atomically
+- paths.mjs: new exported `writeJsonAtomic(file, data, opts)` — unique temp file in the target directory (`wx`, mode from `opts.mode`, default 0600), write + best-effort `fsyncSync`, `renameSync` over the target, temp unlinked on failure, chmod best-effort after rename, fs errors wrapped as FcxError with a hint. core/config.mjs writeStoredConfig now delegates to it (0600 preserved); registry.mjs savePendingRequest now delegates to it (0600 preserved, same return path, same read/clear behavior).
+- Verified (unit.mjs): content/perms 0600 after write and after overwrite, custom `{mode:0o644}` honored, no `.tmp` leftovers, deep-parent creation, `savePendingRequest`/`readPendingRequest`/`clearPendingRequest` round-trip, `fcx config set/get` round-trip, `config.json` 0600.
+
+### 1h-B4: FIXED — fetchSnapshot validates the parsed body
+- registry.mjs fetchSnapshot: 200 with a body that is not a plain JSON object (string, array, HTML that still parses) throws invalidRecord-marked FcxError "invalid registry record — the snapshot response is not a JSON object" with httpStatus; non-200 or an object without `plans` still returns null (audit contract, login.planTiers unaffected — verified it falls back to the frozen tiers).
+- Verified: snapshot stub returning `"just a string"` / `[]` -> FcxError with invalidRecord, httpStatus 200; `{stats:{}}` -> null; valid snapshot -> object with plans.
+
+### 1f-B2 (cross-assigned shared ensureDir hardening): FIXED in paths.mjs
+- paths.mjs ensureDir no longer calls `mkdirSync(dir, {recursive:true})` (which hangs forever on filesystems answering ENOENT for an existing parent, e.g. procfs). It stats the target first (existing dir -> return; existing file -> clear FcxError), then builds missing parents with a bounded shallowest-first walk of non-recursive mkdirs, skipping existing levels via statSync, accepting an EEXIST race when the level became a directory, and failing fast with a clear FcxError ("Cannot create directory X — ENOENT while creating X. The filesystem rejects directory creation.") for anything else.
+- Verified: `FCX_HOME=/proc/fcx-2h-nope fcx config set setupDone true` -> exit 1 in ~80 ms with the message above (previously every command hung until the 25 s timeout); `fcx stats` on /proc completes in ~80 ms (stats append swallows the hard error, no hang); file-in-the-way home -> exit 1 "a file already exists at that path"; read-only home -> exit 1 "Could not write … EACCES …". Deep parent creation and idempotence unit-checked. vitals/stats/alive/setup keep their own local bounded walks (their partitions applied the same pattern in parallel) — they can later collapse onto this ensureDir.
+
+## Improvements
+
+### 1h-I1 single retry with backoff on 429/5xx GETs: APPLIED
+- registry.mjs `fetchWithRetry(url, {totalMs=20000, attemptMs=9000})`: one retry for network errors / 429 / 5xx GETs only (the activation POST in verifyDevice is never retried), honoring Retry-After (seconds, capped at 1.5 s; missing header -> 500 ms), deadline-checked so the total budget stays under ~20 s in every failure mode.
+- Verified: 500-then-200 -> ok after 500 ms backoff (2 requests logged by the stub); 429 with Retry-After 1 -> ok after ~1.0 s; persistent 500 -> unreachable with httpStatus 500; black-hole server -> throw after 18.5 s (was 20.0 s+), under the 20 s bound.
+
+### 1h-I3 corrupt config.json .bak + warning: APPLIED
+- core/config.mjs readStoredConfig: on JSON.parse failure or a non-object document, the raw bytes are kept as `config.json.bak-<ts>` (mode 0600) and one WARN line goes to stderr ("fcx: WARN settings file unreadable — starting from defaults (a copy was saved as …)") — stdout stays script-parseable. Warn once per process; a byte-identical existing backup is reused so repeated commands do not pile up duplicate copies. Defaults apply until the user saves a setting, which rewrites config.json atomically.
+- Verified: corrupt home -> `fcx config get setupDone` warns + defaults + .bak created; two subsequent runs add no duplicate .bak; `fcx config set appearance.accent green` recovers the file (valid JSON, 0600, version stamped, .bak retained).
+
+### 1h-I4 config schema version + migration hook: APPLIED
+- `version: 1` added to DEFAULTS; `migrateConfig(stored)` (core/config.mjs) normalizes/stamps the version and is the guarded place for future key renames; readConfig, writeConfig and resetConfig all pass through it so a pre-version config gains `version: 1` on the next write.
+- Verified: `fcx config list` shows `version 1`; old-shape config gains version on first set; garbage version numbers clamp back to 1.
+
+### 1h-I5 safeJoin symlink re-assert: APPLIED
+- paths.mjs safeJoin: after the lexical check, the base is realpathed and the deepest existing ancestor of the destination is resolved and re-checked against the real base; a link escaping the base is refused with a clear FcxError. When the base itself does not exist yet, only the lexical check applies (previous behavior).
+- Verified: `safeJoin(base, "link-out/passwd")` with `link-out -> /etc` throws; an in-base alias symlink is still allowed; plain and traversal cases unchanged.
+
+### 1h-I6 effective-path display for workspaceDir: APPLIED (core side)
+- core/config.mjs getNested: `getNested("workspaceDir")` returns workspaceDir()'s resolved effective path instead of the raw stored `~` form. `fcx config get workspaceDir` now prints `/home/z/clinic` after `fcx config set workspaceDir '~/clinic'` (verified). `config list` still shows the raw stored value. No other caller of getNested is affected (alive.mjs reads keepalive.intervalMinutes).
+
+### 1h-I7 20 s hard block on black-holed networks: APPLIED (bounded via fetchWithRetry)
+- The single-retry budget above bounds every registry GET to ~18.5 s worst case (two 9 s attempts + capped backoff) instead of 20 s per attempt, and `fetchGrant`/`verifyDevice`/`fetchSnapshot` accept `{totalMs, attemptMs}` overrides for a later interactive short-timeout pass (status.mjs would pass e.g. `{totalMs: 9000}` — 2-c's file).
+
+### 1h-I2 ETag/304 caching: SKIPPED for this release
+- Non-trivial to do safely within this partition (needs a cache store + invalidation policy shared with market/sync); deferred per the task note ("leave ETag caching for a later release unless trivially safe"). cacheDir() already exists for whoever takes it.
+
+## Coordinator notes
+
+1. Shared helper for all agents: `writeJsonAtomic(file, data, opts?)` — exported from **src/paths.mjs** and re-exported from **src/core/index.mjs** (`export { writeJsonAtomic } from "../paths.mjs"`). Signature: `(file: string, data: unknown, opts?: { mode?: number /* default 0o600 */ }) => string` (returns the target path). Pretty JSON + trailing newline, temp file + fsync + rename in the target directory, temp cleanup on failure, fs errors wrapped as FcxError with hint. It creates the parent dir itself. Agents owning store.mjs (activation.json), installed.mjs (installed.json), alive.mjs (alive.pid), stats.mjs trimming, market.mjs (catalog.json) can adopt it directly by swapping their `ensureDir + writeFileSync` for one call; activation.json/pending-request.json should pass `{mode: 0o600}`.
+2. verifyDevice export shape (for status.mjs / login.mjs / vitals consumers): `{ verdict: "ok" | "revoked" | "unknown" | "invalid" | "unreachable", grant?, cause?, httpStatus?, err? }`. `cause` is a short human-readable string on every non-ok verdict; `httpStatus` is set whenever the registry answered (including HTML-200); `err` is the underlying FcxError on unreachable/invalid. fetchGrant(deviceId, opts?) throws FcxError carrying `httpStatus` and, for malformed bodies, `invalidRecord = true`. fetchSnapshot(opts?) returns null for non-200/no-plans and throws invalidRecord-marked FcxError for non-object 200 bodies. 2-c's status.mjs already consumes this (invalid branch + unreachableReport) — verified end-to-end.
+3. Exit-code decision left to the coordinator: my side never maps malformed data to "revoked", but 2-c's current status.mjs sets exit 1 for the "invalid" verdict (grouped with revoked/unknown). If scripts should treat a broken published grant as offline-first-warn (exit 0), that is a one-line change in status.mjs (drop `process.exitCode = 1` in the invalid branches) — registry.mjs needs nothing. login.mjs checkStoredDevice treats "invalid" via its generic else branch ("The console did not confirm this device — sign in again.") — acceptable, not the old "removed by the owner" message; no change required.
+4. `version` is now part of DEFAULTS, so `fcx config set version …` is technically allowed by the DEFAULTS-keyed guard in commands/config.mjs; migrateConfig clamps it back to >= 1 integer, so it is harmless, but the config-command owner may want to blacklist the key.
+5. getNested("workspaceDir") now returns the EFFECTIVE path; if the config-command owner also planned a command-side special-case for `config get workspaceDir`, it is already covered in core — do not double it.
+6. Other partitions have added their own bounded mkdir walks (vitals.mjs, stats.mjs, alive.mjs, setup.mjs — observed mid-verification); paths.mjs ensureDir now provides the same hardening centrally and can replace those local walks when convenient. The stale comment "in paths.mjs calls mkdirSync(dir, { recursive: true })" in those files no longer matches paths.mjs.
+7. Node's fetch on this sandbox is v24; AbortSignal.timeout and retry behavior verified there. Windows UNC-create edge: ensureDir's bounded walk may refuse to create brand-new dirs under a `\\server\share` root whose intermediate levels stat as missing (recursive mkdir handled some UNC cases); existing UNC dirs are untouched. Cannot be exercised in this Linux sandbox — flagged for the next pass touching paths.
